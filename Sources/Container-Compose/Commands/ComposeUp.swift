@@ -149,21 +149,23 @@ public struct ComposeUp: AsyncParsableCommand, @unchecked Sendable {
             guard let service else { return nil }
             return (serviceName, service)
         })
-        services = try Service.topoSortConfiguredServices(services)
-
-        // Select services by command-line targets and active profiles. Services
-        // without a profile always start; profiled services start only when one
-        // of their profiles is active (--profile / COMPOSE_PROFILES) or when the
-        // service is explicitly named on the command line.
+        // Select services by command-line targets and active profiles *before*
+        // the dependency sort, so the topological pass only ever sees the active
+        // application model (inactive-profile services can't trigger spurious
+        // cycle errors). Profile-less services always start; profiled services
+        // start only when one of their profiles is active (--profile /
+        // COMPOSE_PROFILES) or when the service is explicitly named.
         let enabledProfiles = activeProfiles(cliProfiles: profileOptions.profiles)
         if !enabledProfiles.isEmpty {
             print("Info: Active Compose profiles: \(enabledProfiles.sorted().joined(separator: ", "))")
         }
-        services = Service.selectServices(
+        services = try Service.selectServices(
             services,
             requestedServices: self.services,
             activeProfiles: enabledProfiles
         )
+
+        services = try Service.topoSortConfiguredServices(services)
 
         // Stop Services
         try await stopOldStuff(services.map({ $0.serviceName }), remove: true)

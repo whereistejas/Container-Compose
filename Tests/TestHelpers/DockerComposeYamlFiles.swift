@@ -274,6 +274,34 @@ public struct DockerComposeYamlFiles {
             image: mysql:8.0
         """
 
+    /// The exact illustrative example from the compose-spec "Profiles" section,
+    /// used to exercise the eight documented edge cases:
+    ///   - foo: no profile (always enabled)
+    ///   - bar: profile `test`
+    ///   - baz: profile `test`, depends_on bar
+    ///   - zot: profile `debug`, depends_on bar
+    public static let dockerComposeYamlProfilesSpec = """
+        services:
+          foo:
+            image: foo
+          bar:
+            image: bar
+            profiles:
+              - test
+          baz:
+            image: baz
+            depends_on:
+              - bar
+            profiles:
+              - test
+          zot:
+            image: zot
+            depends_on:
+              - bar
+            profiles:
+              - debug
+        """
+
     public static func dockerComposeYaml9(containerName: String) -> String {
         return """
             version: '3.8'

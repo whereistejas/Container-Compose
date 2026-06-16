@@ -108,17 +108,17 @@ public struct ComposeDown: AsyncParsableCommand {
             guard let service else { return nil }
             return (serviceName, service)
         })
-        services = try Service.topoSortConfiguredServices(services)
-
-        // Select services by command-line targets and active profiles, matching
-        // `up`: profile-less services are always selected; profiled services
-        // only when one of their profiles is active or the service is named.
+        // Select by targets and active profiles before sorting, matching `up`:
+        // profile-less services are always selected; profiled services only when
+        // one of their profiles is active or the service is explicitly named.
         let enabledProfiles = activeProfiles(cliProfiles: profileOptions.profiles)
-        services = Service.selectServices(
+        services = try Service.selectServices(
             services,
             requestedServices: self.services,
             activeProfiles: enabledProfiles
         )
+
+        services = try Service.topoSortConfiguredServices(services)
 
         try await stopOldStuff(services, remove: false)
     }

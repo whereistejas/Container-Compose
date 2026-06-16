@@ -300,45 +300,77 @@ public struct Service: Codable, Hashable {
         return !Set(profiles).isDisjoint(with: activeProfiles)
     }
 
-    /// Selects which services to act upon, honoring Compose profile semantics.
+    /// Selects which services to act upon, following the Compose application model
+    /// for profiles (compose-spec "Profiles").
     ///
-    /// - When `requestedServices` is empty (nothing named on the command line),
-    ///   every profile-enabled service is selected: profile-less services always,
-    ///   profiled services only when one of their profiles is active.
-    /// - When `requestedServices` is non-empty, those services are selected
-    ///   regardless of their profiles (explicitly targeting a service bypasses
-    ///   profile gating) together with the transitive closure of their
-    ///   `depends_on` dependencies. Additionally, any service enabled by an
-    ///   explicitly active profile is selected.
+    /// The algorithm mirrors the reference pipeline:
+    ///   1. Explicitly targeting a service that would otherwise be disabled adds
+    ///      its profiles to the active set ("its profile is added to the set of
+    ///      active profiles").
+    ///   2. A service is *enabled* when it has no profiles, when `"*"` is active,
+    ///      or when one of its profiles is active.
+    ///   3. With no explicit targets, the result is every enabled service. With
+    ///      explicit targets, the result is those targets plus the transitive
+    ///      closure of their `depends_on` dependencies — and nothing else, so
+    ///      profile siblings that merely happen to be enabled are not started.
+    ///   4. The model is invalid if a selected service has a `depends_on` target
+    ///      that is disabled by profiles; this throws `ComposeError.disabledDependency`.
     ///
     /// The input order is preserved in the result.
     public static func selectServices(
         _ services: [(serviceName: String, service: Service)],
         requestedServices: [String],
         activeProfiles: Set<String>
-    ) -> [(serviceName: String, service: Service)] {
-        guard !requestedServices.isEmpty else {
-            return services.filter { $0.service.isEnabled(forActiveProfiles: activeProfiles) }
-        }
-
-        // Resolve targets + their dependency closure deterministically from
-        // `depends_on`, rather than the order-sensitive `dependedBy` graph.
+    ) throws -> [(serviceName: String, service: Service)] {
         let servicesByName = Dictionary(services.map { ($0.serviceName, $0.service) }, uniquingKeysWith: { first, _ in first })
-        var keep = Set<String>()
-        func include(_ name: String) {
-            guard let service = servicesByName[name], keep.insert(name).inserted else { return }
-            for dependency in service.depends_on ?? [] {
-                include(dependency)
+
+        // (1) Targeting a disabled service activates its profiles. Evaluated
+        // against the originally-active set so multiple targets are independent.
+        var active = activeProfiles
+        for name in requestedServices {
+            if let service = servicesByName[name], !service.isEnabled(forActiveProfiles: activeProfiles) {
+                active.formUnion(service.profiles ?? [])
             }
         }
-        for name in requestedServices {
-            include(name)
+
+        // (2) The set of services enabled by the (possibly augmented) profiles.
+        let enabledNames = Set(services.filter { $0.service.isEnabled(forActiveProfiles: active) }.map(\.serviceName))
+
+        // (3) Determine the selected names.
+        let selectedNames: Set<String>
+        if requestedServices.isEmpty {
+            selectedNames = enabledNames
+        } else {
+            var keep = Set<String>()
+            func include(_ name: String) {
+                // Only traverse into enabled services; a disabled dependency is
+                // left out here and reported by the validation pass below.
+                guard enabledNames.contains(name), keep.insert(name).inserted else { return }
+                for dependency in servicesByName[name]?.depends_on ?? [] {
+                    include(dependency)
+                }
+            }
+            for name in requestedServices {
+                include(name)
+            }
+            selectedNames = keep
         }
 
-        return services.filter { serviceName, service in
-            keep.contains(serviceName)
-                || (!service.isAlwaysEnabled && service.isEnabled(forActiveProfiles: activeProfiles))
+        // (4) Validate that no selected service requires a service disabled by profiles.
+        for (serviceName, service) in services where selectedNames.contains(serviceName) {
+            for dependency in service.depends_on ?? [] {
+                guard let dependencyService = servicesByName[dependency] else { continue }
+                if !selectedNames.contains(dependency) {
+                    throw ComposeError.disabledDependency(
+                        dependency: dependency,
+                        requiredBy: serviceName,
+                        profiles: dependencyService.profiles ?? []
+                    )
+                }
+            }
         }
+
+        return services.filter { selectedNames.contains($0.serviceName) }
     }
 
     /// Returns the services in topological order based on `depends_on` relationships.

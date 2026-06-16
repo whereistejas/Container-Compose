@@ -39,6 +39,9 @@ public enum YamlError: Error, LocalizedError {
 public enum ComposeError: Error, LocalizedError {
     case imageNotFound(String)
     case invalidProjectName
+    /// A required `depends_on` target is disabled because no active profile enables it.
+    /// - Parameters: dependency name, dependent service name, the profiles that would enable it.
+    case disabledDependency(dependency: String, requiredBy: String, profiles: [String])
 
     public var errorDescription: String? {
         switch self {
@@ -46,6 +49,11 @@ public enum ComposeError: Error, LocalizedError {
             return "Service \(name) must define either 'image' or 'build'."
         case .invalidProjectName:
             return "Could not find project name."
+        case .disabledDependency(let dependency, let requiredBy, let profiles):
+            let enabledBy = profiles.isEmpty
+                ? ""
+                : " It can be enabled by one of the profiles: \(profiles.joined(separator: ", "))."
+            return "Service \(dependency) is required by \(requiredBy) but is disabled by profiles.\(enabledBy)"
         }
     }
 }
