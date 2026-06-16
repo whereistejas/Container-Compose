@@ -281,6 +281,66 @@ public struct Service: Codable, Hashable {
         return dict
     }
 
+    /// `true` when this service declares no profiles and is therefore always
+    /// enabled (Compose treats profile-less services as always started).
+    public var isAlwaysEnabled: Bool {
+        (profiles ?? []).isEmpty
+    }
+
+    /// Whether this service is enabled for the given set of active profiles.
+    ///
+    /// Compose semantics:
+    ///   - A service without profiles is always enabled.
+    ///   - The wildcard `"*"` enables every profiled service.
+    ///   - Otherwise the service is enabled only when at least one of its
+    ///     profiles is active.
+    public func isEnabled(forActiveProfiles activeProfiles: Set<String>) -> Bool {
+        guard let profiles, !profiles.isEmpty else { return true }
+        if activeProfiles.contains("*") { return true }
+        return !Set(profiles).isDisjoint(with: activeProfiles)
+    }
+
+    /// Selects which services to act upon, honoring Compose profile semantics.
+    ///
+    /// - When `requestedServices` is empty (nothing named on the command line),
+    ///   every profile-enabled service is selected: profile-less services always,
+    ///   profiled services only when one of their profiles is active.
+    /// - When `requestedServices` is non-empty, those services are selected
+    ///   regardless of their profiles (explicitly targeting a service bypasses
+    ///   profile gating) together with the transitive closure of their
+    ///   `depends_on` dependencies. Additionally, any service enabled by an
+    ///   explicitly active profile is selected.
+    ///
+    /// The input order is preserved in the result.
+    public static func selectServices(
+        _ services: [(serviceName: String, service: Service)],
+        requestedServices: [String],
+        activeProfiles: Set<String>
+    ) -> [(serviceName: String, service: Service)] {
+        guard !requestedServices.isEmpty else {
+            return services.filter { $0.service.isEnabled(forActiveProfiles: activeProfiles) }
+        }
+
+        // Resolve targets + their dependency closure deterministically from
+        // `depends_on`, rather than the order-sensitive `dependedBy` graph.
+        let servicesByName = Dictionary(services.map { ($0.serviceName, $0.service) }, uniquingKeysWith: { first, _ in first })
+        var keep = Set<String>()
+        func include(_ name: String) {
+            guard let service = servicesByName[name], keep.insert(name).inserted else { return }
+            for dependency in service.depends_on ?? [] {
+                include(dependency)
+            }
+        }
+        for name in requestedServices {
+            include(name)
+        }
+
+        return services.filter { serviceName, service in
+            keep.contains(serviceName)
+                || (!service.isAlwaysEnabled && service.isEnabled(forActiveProfiles: activeProfiles))
+        }
+    }
+
     /// Returns the services in topological order based on `depends_on` relationships.
     public static func topoSortConfiguredServices(
         _ services: [(serviceName: String, service: Service)]
