@@ -97,6 +97,11 @@ public struct Service: Codable, Hashable {
 
     /// Allocate a pseudo-TTY (-t flag for `container run`)
     public let tty: Bool?
+
+    /// Named profiles this service belongs to. A service with no profiles is
+    /// always enabled; a service with profiles is only enabled when one of its
+    /// profiles is active.
+    public let profiles: [String]?
     
     /// Other services that depend on this service
     public var dependedBy: [String] = []
@@ -104,7 +109,7 @@ public struct Service: Codable, Hashable {
     // Defines custom coding keys to map YAML keys to Swift properties
     enum CodingKeys: String, CodingKey {
         case image, build, deploy, restart, healthcheck, volumes, environment, env_file, ports, command, depends_on, user,
-             container_name, networks, hostname, entrypoint, privileged, read_only, working_dir, configs, secrets, stdin_open, tty, platform
+             container_name, networks, hostname, entrypoint, privileged, read_only, working_dir, configs, secrets, stdin_open, tty, platform, profiles
     }
     
     /// Public memberwise initializer for testing
@@ -133,6 +138,7 @@ public struct Service: Codable, Hashable {
         secrets: [ServiceSecret]? = nil,
         stdin_open: Bool? = nil,
         tty: Bool? = nil,
+        profiles: [String]? = nil,
         dependedBy: [String] = []
     ) {
         self.image = image
@@ -159,6 +165,7 @@ public struct Service: Codable, Hashable {
         self.secrets = secrets
         self.stdin_open = stdin_open
         self.tty = tty
+        self.profiles = profiles
         self.dependedBy = dependedBy
     }
 
@@ -238,6 +245,16 @@ public struct Service: Codable, Hashable {
         stdin_open = try container.decodeIfPresent(Bool.self, forKey: .stdin_open)
         tty = try container.decodeIfPresent(Bool.self, forKey: .tty)
         platform = try container.decodeIfPresent(String.self, forKey: .platform)
+
+        // Per the Compose spec `profiles:` is a list of names. Accept the scalar
+        // form too (`profiles: debug`) for leniency.
+        if let profilesArray = try? container.decodeIfPresent([String].self, forKey: .profiles) {
+            profiles = profilesArray
+        } else if let profileString = try? container.decodeIfPresent(String.self, forKey: .profiles) {
+            profiles = [profileString]
+        } else {
+            profiles = nil
+        }
     }
     
     /// Translates the list-form of `environment:` into the same `[String: String]`
