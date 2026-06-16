@@ -57,6 +57,15 @@ public struct Service: Codable, Hashable {
     public let command: [String]?
 
     /// Services this service depends on (for startup order)
+    ///
+    /// TODO(required): only the short form is modeled, so every dependency is
+    /// treated as required. The long form (`depends_on: { db: { condition, restart,
+    /// required } }`) is flattened to names by the decoder, losing `required: false`.
+    /// With profiles this matters: a non-required dependency disabled by an inactive
+    /// profile should warn-and-drop, but we raise `ComposeError.disabledDependency`.
+    /// TODO(links): `links` / `extends` / `service:xxx` are not modeled. The
+    /// compose-spec normalizes these into an implicit required `depends_on`; once
+    /// supported they should feed into `selectServices` the same way.
     public let depends_on: [String]?
 
     /// User or UID to run the container as
