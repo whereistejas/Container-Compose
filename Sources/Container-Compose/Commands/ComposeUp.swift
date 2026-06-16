@@ -48,6 +48,9 @@ public struct ComposeUp: AsyncParsableCommand, @unchecked Sendable {
     @OptionGroup
     var composeFileOptions: ComposeFileOptions
 
+    @OptionGroup
+    var profileOptions: ProfileOptions
+
     private static let supportedComposeFilenames = [
         "compose.yml",
         "compose.yaml",
@@ -148,12 +151,19 @@ public struct ComposeUp: AsyncParsableCommand, @unchecked Sendable {
         })
         services = try Service.topoSortConfiguredServices(services)
 
-        // Filter for specified services
-        if !self.services.isEmpty {
-            services = services.filter({ serviceName, service in
-                self.services.contains(where: { $0 == serviceName }) || self.services.contains(where: { service.dependedBy.contains($0) })
-            })
+        // Select services by command-line targets and active profiles. Services
+        // without a profile always start; profiled services start only when one
+        // of their profiles is active (--profile / COMPOSE_PROFILES) or when the
+        // service is explicitly named on the command line.
+        let enabledProfiles = activeProfiles(cliProfiles: profileOptions.profiles)
+        if !enabledProfiles.isEmpty {
+            print("Info: Active Compose profiles: \(enabledProfiles.sorted().joined(separator: ", "))")
         }
+        services = Service.selectServices(
+            services,
+            requestedServices: self.services,
+            activeProfiles: enabledProfiles
+        )
 
         // Stop Services
         try await stopOldStuff(services.map({ $0.serviceName }), remove: true)

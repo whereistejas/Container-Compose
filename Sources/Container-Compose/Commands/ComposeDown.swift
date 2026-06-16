@@ -46,6 +46,9 @@ public struct ComposeDown: AsyncParsableCommand {
     @OptionGroup
     var composeFileOptions: ComposeFileOptions
 
+    @OptionGroup
+    var profileOptions: ProfileOptions
+
     private static let supportedComposeFilenames = [
         "compose.yml",
         "compose.yaml",
@@ -107,12 +110,15 @@ public struct ComposeDown: AsyncParsableCommand {
         })
         services = try Service.topoSortConfiguredServices(services)
 
-        // Filter for specified services
-        if !self.services.isEmpty {
-            services = services.filter({ serviceName, service in
-                self.services.contains(where: { $0 == serviceName }) || self.services.contains(where: { service.dependedBy.contains($0) })
-            })
-        }
+        // Select services by command-line targets and active profiles, matching
+        // `up`: profile-less services are always selected; profiled services
+        // only when one of their profiles is active or the service is named.
+        let enabledProfiles = activeProfiles(cliProfiles: profileOptions.profiles)
+        services = Service.selectServices(
+            services,
+            requestedServices: self.services,
+            activeProfiles: enabledProfiles
+        )
 
         try await stopOldStuff(services, remove: false)
     }

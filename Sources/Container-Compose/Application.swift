@@ -37,5 +37,8 @@ public struct Main: AsyncParsableCommand {
     @OptionGroup
     var composeFileOptions: ComposeFileOptions
 
+    @OptionGroup
+    var profileOptions: ProfileOptions
+
     public init() {}
 }
