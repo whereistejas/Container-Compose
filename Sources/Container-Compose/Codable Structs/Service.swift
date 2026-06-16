@@ -57,6 +57,15 @@ public struct Service: Codable, Hashable {
     public let command: [String]?
 
     /// Services this service depends on (for startup order)
+    ///
+    /// TODO(required): only the short form is modeled, so every dependency is
+    /// treated as required. The long form (`depends_on: { db: { condition, restart,
+    /// required } }`) is flattened to names by the decoder, losing `required: false`.
+    /// With profiles this matters: a non-required dependency disabled by an inactive
+    /// profile should warn-and-drop, but we raise `ComposeError.disabledDependency`.
+    /// TODO(links): `links` / `extends` / `service:xxx` are not modeled. The
+    /// compose-spec normalizes these into an implicit required `depends_on`; once
+    /// supported they should feed into `selectServices` the same way.
     public let depends_on: [String]?
 
     /// User or UID to run the container as
@@ -97,6 +106,11 @@ public struct Service: Codable, Hashable {
 
     /// Allocate a pseudo-TTY (-t flag for `container run`)
     public let tty: Bool?
+
+    /// Named profiles this service belongs to. A service with no profiles is
+    /// always enabled; a service with profiles is only enabled when one of its
+    /// profiles is active.
+    public let profiles: [String]?
     
     /// Other services that depend on this service
     public var dependedBy: [String] = []
@@ -104,7 +118,7 @@ public struct Service: Codable, Hashable {
     // Defines custom coding keys to map YAML keys to Swift properties
     enum CodingKeys: String, CodingKey {
         case image, build, deploy, restart, healthcheck, volumes, environment, env_file, ports, command, depends_on, user,
-             container_name, networks, hostname, entrypoint, privileged, read_only, working_dir, configs, secrets, stdin_open, tty, platform
+             container_name, networks, hostname, entrypoint, privileged, read_only, working_dir, configs, secrets, stdin_open, tty, platform, profiles
     }
     
     /// Public memberwise initializer for testing
@@ -133,6 +147,7 @@ public struct Service: Codable, Hashable {
         secrets: [ServiceSecret]? = nil,
         stdin_open: Bool? = nil,
         tty: Bool? = nil,
+        profiles: [String]? = nil,
         dependedBy: [String] = []
     ) {
         self.image = image
@@ -159,6 +174,7 @@ public struct Service: Codable, Hashable {
         self.secrets = secrets
         self.stdin_open = stdin_open
         self.tty = tty
+        self.profiles = profiles
         self.dependedBy = dependedBy
     }
 
@@ -238,6 +254,16 @@ public struct Service: Codable, Hashable {
         stdin_open = try container.decodeIfPresent(Bool.self, forKey: .stdin_open)
         tty = try container.decodeIfPresent(Bool.self, forKey: .tty)
         platform = try container.decodeIfPresent(String.self, forKey: .platform)
+
+        // Per the Compose spec `profiles:` is a list of names. Accept the scalar
+        // form too (`profiles: debug`) for leniency.
+        if let profilesArray = try? container.decodeIfPresent([String].self, forKey: .profiles) {
+            profiles = profilesArray
+        } else if let profileString = try? container.decodeIfPresent(String.self, forKey: .profiles) {
+            profiles = [profileString]
+        } else {
+            profiles = nil
+        }
     }
     
     /// Translates the list-form of `environment:` into the same `[String: String]`
@@ -262,6 +288,98 @@ public struct Service: Codable, Hashable {
             }
         }
         return dict
+    }
+
+    /// `true` when this service declares no profiles and is therefore always
+    /// enabled (Compose treats profile-less services as always started).
+    public var isAlwaysEnabled: Bool {
+        (profiles ?? []).isEmpty
+    }
+
+    /// Whether this service is enabled for the given set of active profiles.
+    ///
+    /// Compose semantics:
+    ///   - A service without profiles is always enabled.
+    ///   - The wildcard `"*"` enables every profiled service.
+    ///   - Otherwise the service is enabled only when at least one of its
+    ///     profiles is active.
+    public func isEnabled(forActiveProfiles activeProfiles: Set<String>) -> Bool {
+        guard let profiles, !profiles.isEmpty else { return true }
+        if activeProfiles.contains("*") { return true }
+        return !Set(profiles).isDisjoint(with: activeProfiles)
+    }
+
+    /// Selects which services to act upon, following the Compose application model
+    /// for profiles (compose-spec "Profiles").
+    ///
+    /// The algorithm mirrors the reference pipeline:
+    ///   1. Explicitly targeting a service that would otherwise be disabled adds
+    ///      its profiles to the active set ("its profile is added to the set of
+    ///      active profiles").
+    ///   2. A service is *enabled* when it has no profiles, when `"*"` is active,
+    ///      or when one of its profiles is active.
+    ///   3. With no explicit targets, the result is every enabled service. With
+    ///      explicit targets, the result is those targets plus the transitive
+    ///      closure of their `depends_on` dependencies — and nothing else, so
+    ///      profile siblings that merely happen to be enabled are not started.
+    ///   4. The model is invalid if a selected service has a `depends_on` target
+    ///      that is disabled by profiles; this throws `ComposeError.disabledDependency`.
+    ///
+    /// The input order is preserved in the result.
+    public static func selectServices(
+        _ services: [(serviceName: String, service: Service)],
+        requestedServices: [String],
+        activeProfiles: Set<String>
+    ) throws -> [(serviceName: String, service: Service)] {
+        let servicesByName = Dictionary(services.map { ($0.serviceName, $0.service) }, uniquingKeysWith: { first, _ in first })
+
+        // (1) Targeting a disabled service activates its profiles. Evaluated
+        // against the originally-active set so multiple targets are independent.
+        var active = activeProfiles
+        for name in requestedServices {
+            if let service = servicesByName[name], !service.isEnabled(forActiveProfiles: activeProfiles) {
+                active.formUnion(service.profiles ?? [])
+            }
+        }
+
+        // (2) The set of services enabled by the (possibly augmented) profiles.
+        let enabledNames = Set(services.filter { $0.service.isEnabled(forActiveProfiles: active) }.map(\.serviceName))
+
+        // (3) Determine the selected names.
+        let selectedNames: Set<String>
+        if requestedServices.isEmpty {
+            selectedNames = enabledNames
+        } else {
+            var keep = Set<String>()
+            func include(_ name: String) {
+                // Only traverse into enabled services; a disabled dependency is
+                // left out here and reported by the validation pass below.
+                guard enabledNames.contains(name), keep.insert(name).inserted else { return }
+                for dependency in servicesByName[name]?.depends_on ?? [] {
+                    include(dependency)
+                }
+            }
+            for name in requestedServices {
+                include(name)
+            }
+            selectedNames = keep
+        }
+
+        // (4) Validate that no selected service requires a service disabled by profiles.
+        for (serviceName, service) in services where selectedNames.contains(serviceName) {
+            for dependency in service.depends_on ?? [] {
+                guard let dependencyService = servicesByName[dependency] else { continue }
+                if !selectedNames.contains(dependency) {
+                    throw ComposeError.disabledDependency(
+                        dependency: dependency,
+                        requiredBy: serviceName,
+                        profiles: dependencyService.profiles ?? []
+                    )
+                }
+            }
+        }
+
+        return services.filter { selectedNames.contains($0.serviceName) }
     }
 
     /// Returns the services in topological order based on `depends_on` relationships.

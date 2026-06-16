@@ -24,4 +24,28 @@ struct ComposeCommandParsingTests {
         let cmd = try Main.parseAsRoot(["-f", "my-compose.yaml", "up"]) as! ComposeUp
         #expect(cmd.composeFileOptions.composeFilename == "my-compose.yaml")
     }
+
+    @Test("ComposeUp accepts repeated --profile flags")
+    func composeUpAcceptsProfileFlags() throws {
+        let cmd = try ComposeUp.parse(["--profile", "frontend", "--profile", "debug"])
+        #expect(cmd.profileOptions.profiles == ["frontend", "debug"])
+    }
+
+    @Test("ComposeDown accepts --profile flag")
+    func composeDownAcceptsProfileFlag() throws {
+        let cmd = try ComposeDown.parse(["--profile", "debug"])
+        #expect(cmd.profileOptions.profiles == ["debug"])
+    }
+
+    @Test("ComposeBuild accepts --profile flag")
+    func composeBuildAcceptsProfileFlag() throws {
+        let cmd = try ComposeBuild.parse(["--profile", "debug"])
+        #expect(cmd.profileOptions.profiles == ["debug"])
+    }
+
+    @Test("--profile is accepted before the subcommand from root")
+    func profileFlagFromRoot() throws {
+        let cmd = try Main.parseAsRoot(["--profile", "debug", "up"]) as! ComposeUp
+        #expect(cmd.profileOptions.profiles == ["debug"])
+    }
 }

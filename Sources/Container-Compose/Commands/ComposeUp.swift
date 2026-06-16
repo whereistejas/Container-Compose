@@ -48,6 +48,9 @@ public struct ComposeUp: AsyncParsableCommand, @unchecked Sendable {
     @OptionGroup
     var composeFileOptions: ComposeFileOptions
 
+    @OptionGroup
+    var profileOptions: ProfileOptions
+
     private static let supportedComposeFilenames = [
         "compose.yml",
         "compose.yaml",
@@ -146,14 +149,23 @@ public struct ComposeUp: AsyncParsableCommand, @unchecked Sendable {
             guard let service else { return nil }
             return (serviceName, service)
         })
-        services = try Service.topoSortConfiguredServices(services)
-
-        // Filter for specified services
-        if !self.services.isEmpty {
-            services = services.filter({ serviceName, service in
-                self.services.contains(where: { $0 == serviceName }) || self.services.contains(where: { service.dependedBy.contains($0) })
-            })
+        // Select services by command-line targets and active profiles *before*
+        // the dependency sort, so the topological pass only ever sees the active
+        // application model (inactive-profile services can't trigger spurious
+        // cycle errors). Profile-less services always start; profiled services
+        // start only when one of their profiles is active (--profile /
+        // COMPOSE_PROFILES) or when the service is explicitly named.
+        let enabledProfiles = activeProfiles(cliProfiles: profileOptions.profiles)
+        if !enabledProfiles.isEmpty {
+            print("Info: Active Compose profiles: \(enabledProfiles.sorted().joined(separator: ", "))")
         }
+        services = try Service.selectServices(
+            services,
+            requestedServices: self.services,
+            activeProfiles: enabledProfiles
+        )
+
+        services = try Service.topoSortConfiguredServices(services)
 
         // Stop Services
         try await stopOldStuff(services.map({ $0.serviceName }), remove: true)

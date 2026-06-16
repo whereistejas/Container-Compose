@@ -100,6 +100,35 @@ public func resolveVariable(_ value: String, with envVars: [String: String]) -> 
     return resolvedValue
 }
 
+/// Computes the set of active Compose profiles.
+///
+/// Precedence follows the Docker Compose CLI: command-line `--profile` flags take
+/// precedence over the `COMPOSE_PROFILES` environment variable. Per the spec, "if
+/// flags are explicitly set on the command line, the associated environment variable
+/// is ignored" — so `COMPOSE_PROFILES` is consulted only when no `--profile` flag is
+/// given. `COMPOSE_PROFILES` is a comma-separated list.
+///
+/// - Parameters:
+///   - cliProfiles: Profile names passed via `--profile` on the command line.
+///   - environment: Environment to read `COMPOSE_PROFILES` from (defaults to the process environment).
+/// - Returns: The set of active profile names.
+public func activeProfiles(
+    cliProfiles: [String],
+    environment: [String: String] = ProcessInfo.processInfo.environment
+) -> Set<String> {
+    let cli = cliProfiles.filter { !$0.isEmpty }
+    if !cli.isEmpty {
+        return Set(cli)
+    }
+
+    guard let env = environment["COMPOSE_PROFILES"] else { return [] }
+    return Set(
+        env.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    )
+}
+
 /// Derives a project name from the current working directory. It replaces any '.' characters with
 /// '_' to ensure compatibility with container naming conventions.
 ///

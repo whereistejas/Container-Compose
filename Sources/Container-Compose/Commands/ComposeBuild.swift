@@ -42,6 +42,9 @@ public struct ComposeBuild: AsyncParsableCommand, @unchecked Sendable {
     @OptionGroup
     var composeFileOptions: ComposeFileOptions
 
+    @OptionGroup
+    var profileOptions: ProfileOptions
+
     @Flag(name: .long, help: "Do not use cache when building")
     var noCache: Bool = false
 
@@ -106,8 +109,14 @@ public struct ComposeBuild: AsyncParsableCommand, @unchecked Sendable {
             return (name, service)
         }
 
+        // Explicitly named services are built regardless of their profiles
+        // (explicit targeting bypasses profile gating). Otherwise only build
+        // services whose profile is active; profile-less services always build.
         if !services.isEmpty {
             servicesToBuild = servicesToBuild.filter { services.contains($0.serviceName) }
+        } else {
+            let enabledProfiles = activeProfiles(cliProfiles: profileOptions.profiles)
+            servicesToBuild = servicesToBuild.filter { $0.service.isEnabled(forActiveProfiles: enabledProfiles) }
         }
 
         if servicesToBuild.isEmpty {

@@ -249,6 +249,59 @@ public struct DockerComposeYamlFiles {
               POSTGRES_PASSWORD: postgres
         """
 
+    /// Mirrors the example from the Docker Compose profiles documentation:
+    /// `frontend` and `phpmyadmin` are gated behind the `frontend` and `debug`
+    /// profiles respectively, while `backend` and `db` have no profile and are
+    /// therefore always enabled.
+    public static let dockerComposeYamlProfiles = """
+        version: '3.8'
+
+        services:
+          frontend:
+            image: frontend:latest
+            profiles: [frontend]
+
+          phpmyadmin:
+            image: phpmyadmin:latest
+            depends_on: [db]
+            profiles:
+              - debug
+
+          backend:
+            image: backend:latest
+
+          db:
+            image: mysql:8.0
+        """
+
+    /// The exact illustrative example from the compose-spec "Profiles" section,
+    /// used to exercise the eight documented edge cases:
+    ///   - foo: no profile (always enabled)
+    ///   - bar: profile `test`
+    ///   - baz: profile `test`, depends_on bar
+    ///   - zot: profile `debug`, depends_on bar
+    public static let dockerComposeYamlProfilesSpec = """
+        services:
+          foo:
+            image: foo
+          bar:
+            image: bar
+            profiles:
+              - test
+          baz:
+            image: baz
+            depends_on:
+              - bar
+            profiles:
+              - test
+          zot:
+            image: zot
+            depends_on:
+              - bar
+            profiles:
+              - debug
+        """
+
     public static func dockerComposeYaml9(containerName: String) -> String {
         return """
             version: '3.8'
